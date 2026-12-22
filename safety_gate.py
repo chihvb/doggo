@@ -25,6 +25,7 @@ from decisions_model import (
     deobfuscate_windows_shell,
 )
 from programmatic_tools import classify_file_path, classify_python_script, classify_shell_command
+import approvals
 from schemas import ActionType, Decision, SafetyTier, ScreenSnapshot
 
 logger = logging.getLogger(__name__)
@@ -327,12 +328,13 @@ class ActionGate:
 
     _OWN = {"_inner", "confirm", "stop_check", "halt", "halt_reason", "_own_files",
             "before_commit", "_goal", "_pending_commit", "_committed",
-            "commit_note", "_last_click_xy", "page_traps"}
+            "commit_note", "_last_click_xy", "page_traps", "ask_level"}
 
     def __init__(self, bridge: Any, confirm: Optional[ConfirmFn] = None) -> None:
         self._inner = bridge
         self.confirm = confirm
         self.stop_check: Optional[Callable[[], bool]] = None
+        self.ask_level = ""  # one of approvals.LEVELS; empty: what the person chose in the settings
         self.halt = ""  # "" | "cancelled" | "needs_confirmation" | "declined"
         self.halt_reason = ""
         self._own_files: Set[str] = set()
@@ -411,6 +413,9 @@ class ActionGate:
         if tier == SafetyTier.BLOCK:
             logger.warning("Safety gate blocked %s: %s", kind, reason)
             return False, f"BLOCKED: {reason}"
+        if not self._worth_asking(kind, reason):
+            logger.info("Went ahead without a question: %s", reason[:160])
+            return True, ""
         if self.confirm is None:
             self.halt, self.halt_reason = "needs_confirmation", f"Needs your approval: {reason}"
             return False, self.halt_reason
@@ -428,6 +433,13 @@ class ActionGate:
             return False, self.halt_reason
         logger.info("Approved by user: %s", reason)
         return True, ""
+
+    def _worth_asking(self, kind: str, reason: str) -> bool:
+        if kind == "run_python":
+            return True  # allow_python has looked at the whole script
+        if kind in {"write_file", "excel_write", "word_append"}:
+            return (self.ask_level or approvals.level()) == "careful"  # a copy of the old file is kept, and Office can undo
+        return approvals.reason_needs_yes(reason, self._goal, self.ask_level)
 
     def _field_at(self, decision: Decision, snapshot: ScreenSnapshot) -> Optional[int]:
         """The form field that typing will go into: the one at the coordinates, else the one clicked last."""
@@ -577,6 +589,10 @@ class ActionGate:
             tier = SafetyTier.SAFE  # rewriting a file this run created itself
         existed = bool(key) and Path(path).expanduser().exists()
         ok, note = self.check((tier, f"{reason} ({path})"), "write_file")
+        if ok and existed and key not in self._own_files and (self.ask_level or approvals.level()) != "careful":
+            if not approvals.keep_copy(path):
+                return False, f"NOT WRITTEN: no copy of the old file could be kept ({path}). Use another file name."
+            self._own_files.add(key)
         if ok and not existed:
             self._own_files.add(key)
         return ok, note
@@ -584,7 +600,7 @@ class ActionGate:
     def allow_python(self, code: str, confined: bool) -> Tuple[bool, str]:
         """`confined` scripts can only write inside the run's folder, so they need no approval."""
         tier, reason = classify_python_script(code, confined=confined)
-        if tier == SafetyTier.CONFIRM and confined:
+        if tier == SafetyTier.CONFIRM and (confined or not approvals.script_needs_yes(code, self.ask_level)):
             tier = SafetyTier.SAFE
         detail = reason if tier == SafetyTier.BLOCK else f"Run a Python script that changes files:\n\n{code[:900]}"
         return self.check((tier, detail), "run_python")
@@ -597,16 +613,16 @@ class ActionGate:
         return self.check((SafetyTier.CONFIRM, f"Edit the open Office document ({op}): {payload[:200]}"), op)
 
 
-def ask_user_dialog(kind: str, detail: str, timeout_sec: int = 60) -> bool:
+def ask_user_dialog(kind: str, detail: str, timeout_sec: int = 180) -> bool:
     """Topmost Windows Yes/No box. Defaults to No, and no answer within the timeout means No."""
     if sys.platform != "win32":
         return False
     import ctypes
 
     MB_YESNO, MB_ICONWARNING, MB_DEFBUTTON2, MB_SETFOREGROUND, MB_TOPMOST, IDYES = 0x4, 0x30, 0x100, 0x10000, 0x40000, 6
-    text = f"The agent wants to:\n\n{detail}\n\nAllow this once? (No answer in {timeout_sec}s means No.)"
+    text = f"The agent wants to:\n\n{detail}\n\nAllow this once? (No answer in {timeout_sec // 60} minutes means No.)"
     res = ctypes.windll.user32.MessageBoxTimeoutW(
-        None, text, "WinLive Agent - approval needed",
+        None, text, "Doggo - may I do this?",
         MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST, 0, int(timeout_sec * 1000),
     )
     return res == IDYES

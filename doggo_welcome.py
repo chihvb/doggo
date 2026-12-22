@@ -208,7 +208,7 @@ FREE_PLAN = "On Google's free plan, Google may use them to improve its products,
 CONTROL = (
     ("Stop him", "Press Esc twice. He drops everything at once. Ctrl+Alt+Esc closes him."),
     ("Make him wait", "Move the mouse or type. He goes on when you've been still for 3 seconds."),
-    ("He asks first", "Before he deletes, pays, sends or overwrites something. He can miss one, so watch him with anything important."),
+    ("He asks first", "Only before serious things, like paying or deleting. He can miss one, so watch him with anything important."),
 )
 
 

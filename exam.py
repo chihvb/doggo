@@ -271,6 +271,8 @@ def run_task_once(task: Task, folder: Path, seed: int, server: ExamServer, bridg
         enable_memory=False, confirm_action=exam_approval(server.url, approvals), skills_path="" if practising else kept("skills.json"),
         programs=plans, explore_apps=plans and cfg.explore_apps, app_map_path=kept("app_map.db"), program_skills_path=kept("program_skills.json"),
     )
+    if getattr(drv, "bridge", None) is not None:
+        drv.bridge.ask_level = "careful"  # here every risky step needs the stand-in's yes, whatever the person chose for themselves
     if practising:
         def really_done(history: List[Any]) -> bool:
             ctx.claimed_done, ctx.actions = True, carried_out(history)

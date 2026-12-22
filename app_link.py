@@ -1,7 +1,7 @@
 """What the running agent tells the app's window: one line of JSON per event, among its other output.
 
 The window starts the agent with DOGGO_WINDOW=1. Started any other way, nothing is sent.
-Events: state, said (the dog), heard (the person), paused, recording, ask (he needs a yes or no), ready, problem.
+Events: state, said (the dog), heard (the person), paused, recording, ask (he needs a yes or no), answered (no longer), ready, problem.
 """
 
 from __future__ import annotations

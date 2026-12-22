@@ -329,11 +329,21 @@ class Window(unittest.TestCase):
         app.tell("delete")
         self.spin(lambda: app._ask_card is not None)
         self.assertEqual(app.state, "ask")
+        # Moving the mouse towards the question makes him report "paused"; that and his next words used to remove it.
+        for event in ({"event": "state", "state": "listening", "text": "Paused while you use the PC"}, {"event": "said", "text": "May I?"}, {"event": "paused", "on": True}):
+            app._hear(event)
+            self.assertTrue(app._ask_card is not None and app._ask_card.winfo_exists() and app.state == "ask", event)
         app.show_settings()
         app.show_home()
+        self.assertTrue(app._ask_card.winfo_exists())
+        self.assertTrue(app.root.attributes("-topmost"))
         app.answer(False)
         self.spin(lambda: app._bubbles[-1]["words"] == "You said no")
         self.assertIsNone(app._ask_card)
+        self.assertFalse(app.root.attributes("-topmost"))
+        app._hear({"event": "ask", "text": "Click: Buy"})
+        app._hear({"event": "answered"})
+        self.assertIsNone(app._ask_card, "answered by voice or above the dog")
 
     def test_he_cannot_approve_himself(self):
         app = self.ready_app()

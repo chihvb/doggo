@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Callable, List
 
-MODULES = """main live_agent decision2_driver plan_program program_loop program_runner program_skills success_judge app_map explore predictor
+MODULES = """main approvals live_agent decision2_driver plan_program program_loop program_runner program_skills success_judge app_map explore predictor
 safety_gate goal_contract user_intent dog_body dog_commands avatar_overlay screen_hud human_guard browser_dom office_com paint_draw
 minecraft_skills control_kernel horizon_kernel general_critic spatiotemporal cognitive_priors omniparser_bridge visual_grounder local_ocr
 route_memory run_skills run_outcomes surface_context tab_guard app_guides mcp_client mcp_server workflow_recorder system2_learner

@@ -422,7 +422,7 @@ async def _async_main() -> None:
             ),
             on_cycle_mode=lambda: agent.cycle_execution_mode(),
             on_confirm_action=lambda ok: loop.call_soon_threadsafe(
-                lambda a=ok: asyncio.create_task(agent.handle_physical_confirm(a))
+                lambda a=ok: asyncio.create_task(agent.answer_question(a))
             ),
             initial_mode=config.execution_mode,
             ptt_mode=args.ptt,

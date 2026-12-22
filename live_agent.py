@@ -23,10 +23,12 @@ from google import genai
 from google.genai import types
 
 import app_link
+import approvals
 from audio_io import AudioIO
 from config import AppConfig
 from decisions_model import BaseDecisionsModel, HybridDecisionsModel
 from run_outcomes import log_outcome
+from safety_gate import classify_decision
 from schemas import (
     ActionType,
     Decision,
@@ -83,6 +85,14 @@ _GENERIC_SPATIAL_LABELS = (
     "canvas", "game board", "board", "map", "map location", "screen", "center",
     "workspace", "drawing area", "click to dismiss", "background", "page",
 )
+
+
+def _yes_or_no(words: str) -> Optional[bool]:
+    """A plain yes or no to his question; None when the words say something else."""
+    said = " ".join(re.sub(r"[^\w'’ -]", " ", (words or "").lower()).split())
+    if said in {"yes", "y", "approve", "ok", "okay", "yes do it", "do it", "go ahead", "yes go ahead", "sure", "oui", "vas-y", "d'accord", "oui vas-y"}:
+        return True
+    return False if said in {"no", "n", "deny", "don't", "no don't", "non"} else None
 
 
 def _snapshot_surface(snapshot: Optional[ScreenSnapshot]) -> SurfaceContext:
@@ -219,6 +229,7 @@ RULES:
    - Before clicking any Submit / Confirm / Guess (`DEVINER`) button after placing a pin or entering input, FIRST inspect the updated screenshot to verify the pin/input is actually in the right place. If it landed in the wrong spot (e.g. wrong country on a map), move/re-click to fix it BEFORE submitting!
    - For hover-expanding widgets (like GeoGuessr's mini-map), hover first with `move_mouse` so the widget expands before clicking a location inside it.
    - Call `mark_done(summary=...)` only once you visually verify the task is complete.
+   - DON'T ASK FOR PERMISSION. When the user asks for something, do it: never ask "shall I?", "do you want me to?" or "is that okay?" before a normal step. The app itself asks them before the few serious ones (a tool then returns NEEDS_USER_CONFIRMATION).
 6. RECORDED WORKFLOWS (PROGRAMMING BY DEMONSTRATION):
    - The user can record themselves doing any task via the ● REC button (or F9). It gets generalized and saved.
    - If the user asks to "play", "automate what I just recorded", "run that workflow for X", or "what workflows do I have?", call `list_recorded_workflows()` or `run_recorded_workflow(workflow_name=..., overrides=...)` immediately.
@@ -447,7 +458,7 @@ def _build_tools(use_non_blocking: bool) -> List[types.Tool]:
             description=(
                 "Channel 1 Programmatic tool: run a PowerShell/CMD command (e.g. file listings, git status, "
                 "bulk file ops, Python one-liners). Read-only commands run immediately; state-changing commands "
-                "require physical user confirmation; obfuscated/destructive commands are blocked."
+                "may need the user's yes (deleting, network, system settings); obfuscated/destructive commands are blocked. Just call it: never ask beforehand."
             ),
             parameters=types.Schema(
                 type=types.Type.OBJECT,
@@ -475,7 +486,7 @@ def _build_tools(use_non_blocking: bool) -> List[types.Tool]:
         ),
         types.FunctionDeclaration(
             name="write_local_file",
-            description="Channel 1 Programmatic tool: write or append text to a local file directly (overwriting existing files requires confirmation).",
+            description="Channel 1 Programmatic tool: write or append text to a local file directly (a copy of a file you overwrite is kept).",
             parameters=types.Schema(
                 type=types.Type.OBJECT,
                 properties={
@@ -533,7 +544,7 @@ def _build_tools(use_non_blocking: bool) -> List[types.Tool]:
             description=(
                 "Channel 1 Programmatic Python Worker: run a Python script to parse CSV/JSON/Excel/PDF, "
                 "compute math/statistics, filter data, or transform local files in 1 step instead of 60 GUI clicks. "
-                "Pure read/compute scripts run immediately; file-writing scripts require physical user confirmation; "
+                "Pure read/compute scripts run immediately; scripts that delete files need the user's yes; "
                 "restricted imports (subprocess, ctypes, network) are blocked."
             ),
             parameters=types.Schema(
@@ -1217,12 +1228,65 @@ class LiveComputerUseAgent:
     def _ui_state(self, state: str, action_text: str = "") -> None:
         if state == "confirm":
             asked = getattr(self, "pending_programmatic", None) or {}
-            detail = str(asked.get("command") or asked.get("code") or asked.get("path") or "")
+            running = getattr(self, "_task_question", None) or {}
+            detail = str(running.get("detail") or asked.get("command") or asked.get("code") or asked.get("path") or "")
             app_link.tell("ask", text=action_text, detail=detail[:2000])
         else:
             app_link.tell("state", state=state, text=action_text)
         if self.overlay is not None:
             self.overlay.set_state(state, action_text)
+
+    # --- his questions ---
+    def _asking(self) -> bool:
+        return any(getattr(self, name, None) is not None for name in ("_task_question", "pending_programmatic", "pending_decision"))
+
+    def _question_over(self) -> None:
+        """Answered, or no longer needed. Only this takes a question off the screen: a status or a remark never does."""
+        app_link.tell("answered")
+        if self.overlay is not None and hasattr(self.overlay, "question_over"):
+            self.overlay.question_over()
+
+    def _drop_question(self) -> None:
+        """The person said stop: nothing waits for a yes any more."""
+        if self._asking():
+            self.pending_programmatic = self.pending_decision = self.pending_snapshot = None
+            self._question_over()  # a running task takes its own question back when it ends
+
+    def _ask_person(self, kind: str, detail: str) -> bool:
+        """A running task (its own thread) wants a yes. The question stays until it is answered or the task is stopped."""
+        if not app_link.enabled():
+            from safety_gate import ask_user_dialog
+
+            return ask_user_dialog(kind, detail)
+        first, _, rest = detail.partition("\n")
+        question: Dict[str, Any] = {"answer": None, "answered": threading.Event(), "detail": rest.strip() or (first if len(first) > 90 else "")}
+        cancel = self._driver_cancel
+        self._task_question = question
+        self._pending_decision_ts = time.monotonic()
+        self._ui_state("confirm", first[:90])
+        while not question["answered"].wait(0.1):
+            if cancel.is_set() or self.stop_event.is_set():
+                break
+        self._task_question = None
+        self._question_over()
+        if question["answer"] is True:
+            self._ui_state("acting", "Going on")
+        return question["answer"] is True
+
+    def _needs_yes(self, decision: Decision, snapshot: ScreenSnapshot) -> bool:
+        if decision.safety_tier != SafetyTier.CONFIRM or decision.action == ActionType.ASK_USER:
+            return False
+        if approvals.level() == "careful":
+            return True
+        label, when = getattr(self, "_said_yes_to", ("", 0.0))
+        if label and label == f"{decision.action.value} {decision.target_label}" and time.monotonic() - when < 60.0:
+            return False
+        tier, reason = classify_decision(decision, snapshot)  # looks at what is really under the target, whole words only
+        return tier != SafetyTier.SAFE and approvals.reason_needs_yes(reason, self._wanted())
+
+    def _wanted(self) -> str:
+        """What the person asked for, in their words."""
+        return f"{self.goal or ''} {self.last_user_utterance or ''}"
 
     def _ui_user(self, text: str) -> None:
         app_link.tell("heard", text=text)
@@ -1289,6 +1353,7 @@ class LiveComputerUseAgent:
         self._driver_cancel.set()
         self._takeover_since = 0.0
         self.goal_active = False
+        self._drop_question()
         self._manual_paused = False
         if self.overlay is not None and hasattr(self.overlay, "set_paused"):
             self.overlay.set_paused(False)
@@ -1303,14 +1368,34 @@ class LiveComputerUseAgent:
         self._ui_reply("Stopped immediately (Esc×2).")
         print("[Stopped] Double-Esc cancelled active task & plan.")
 
-    async def handle_physical_confirm(self, approved: bool) -> None:
+    async def answer_question(self, approved: bool) -> None:
+        """A yes or no from the window, the dog's buttons or the keyboard. The voice model hears how it went, so that it goes on."""
+        for_task, kind = getattr(self, "_task_question", None) is not None, (self.pending_programmatic or {}).get("kind", "screen")
+        out = await self.handle_physical_confirm(approved)
+        if for_task or self._active_session is None:
+            return
+        words = (f"User approved the pending {kind} action. Result: {str(out)[:1500]}. Continue with the original goal." if approved else
+                 f"User denied the pending {kind} action. Do not repeat it; continue the task another way or ask the user.")
+        try:
+            await self._active_session.send_client_content(
+                turns=types.Content(role="user", parts=[types.Part(text=words)]), turn_complete=True)
+        except Exception as exc:  # noqa: BLE001 - the step itself is done
+            logger.warning("Could not tell the model about the answer: %s", exc)
+
+    async def handle_physical_confirm(self, approved: bool) -> Any:
+        running = getattr(self, "_task_question", None)
+        if running is not None:
+            running["answer"] = bool(approved)
+            running["answered"].set()
+            return "answered"
         if self.pending_programmatic is not None:
             prog = self.pending_programmatic
             self.pending_programmatic = None
+            self._question_over()
             if not approved:
                 self._ui_state("listening", "Denied")
-                self._ui_reply("Denied programmatic action.")
-                return
+                self._ui_reply("All right, I won't.")
+                return "denied"
             self._ui_state("acting", f"Approved {prog['kind']}")
             if prog["kind"] == "shell":
                 ok, out = await asyncio.to_thread(
@@ -1326,9 +1411,9 @@ class LiveComputerUseAgent:
                 )
             self._ui_state("listening", "Done" if ok else "Error")
             self._ui_reply(f"{'OK' if ok else 'ERR'}: {out[:140]}")
-            return
+            return f"{'OK' if ok else 'ERROR'}: {out}"
         if self._active_session is not None and self.pending_decision is not None:
-            await self._resolve_pending_confirmation(
+            return await self._resolve_pending_confirmation(
                 self._active_session, approved, 'Physical overlay button'
             )
 
@@ -1351,7 +1436,6 @@ class LiveComputerUseAgent:
         if getattr(self.config, "enable_decision2_realtime", True) and getattr(self.config, "api_key", ""):
             try:
                 from decision2_driver import Decision2Driver
-                from safety_gate import ask_user_dialog
 
                 own_words = self.last_user_utterance if time.monotonic() - self._last_user_utterance_ts < 90.0 else ""
                 self._begin_goal(goal)
@@ -1372,7 +1456,7 @@ class LiveComputerUseAgent:
                     local_grounder_model=getattr(self.config, "local_grounder_model", ""),
                     openrouter_api_key=getattr(self.config, "openrouter_api_key", ""),
                     openrouter_vision_model=getattr(self.config, "openrouter_vision_model", "nvidia/nemotron-3.5-super-vl:free"),
-                    confirm_action=ask_user_dialog,
+                    confirm_action=self._ask_person,
                     programs=bool(getattr(self.config, "plan_programs", False)),
                     explore_apps=bool(getattr(self.config, "explore_apps", False)),
                 )
@@ -1626,6 +1710,10 @@ class LiveComputerUseAgent:
             self._ui_reply(f"Planner finished: {res.get('status')} {res.get('summary', '')}".strip())
             return
 
+        if self._asking() and _yes_or_no(cmd) is not None:
+            await self.answer_question(bool(_yes_or_no(cmd)))
+            return
+
         # Freefall-style ~1ms Instant Command Grammar (zero LLM round-trip!)
         # Not while something is running: the words are then a stop, or meant for the running task.
         if (self._hands_busy() or self.goal_active) and self._is_stop(cmd):
@@ -1648,13 +1736,6 @@ class LiveComputerUseAgent:
         if self._active_session is None:
             self._ui_reply("Waiting for Gemini 4 Live session to connect...")
             return
-        if low in {"approve", "yes", "y"} and self.pending_decision is not None:
-            await self._resolve_pending_confirmation(self._active_session, True, "Approved via text")
-            return
-        if low in {"deny", "no", "n"} and self.pending_decision is not None:
-            await self._resolve_pending_confirmation(self._active_session, False, "Denied via text")
-            return
-
         if self._is_stop(cmd):
             self._record_user_utterance(cmd, force_activate=False)
             self.clear_user_steering()
@@ -1731,6 +1812,7 @@ class LiveComputerUseAgent:
                 self.realtime_controller.stop(f"User said: {cleaned[:60]}")
             self._driver_cancel.set()
             self._takeover_since = 0.0
+            self._drop_question()
             if self.goal_active:
                 logger.info("Goal cancelled by user: %r", cleaned)
                 self._spawn_reflection(outcome="CANCELLED_BY_USER", user_feedback=cleaned)
@@ -2332,35 +2414,8 @@ class LiveComputerUseAgent:
                         pnames = ", ".join(p.name for p in wf.parameters) or "none"
                         print(f"  - {wf.id}: {wf.name} ({len(wf.steps)} steps, params: {pnames})")
                 continue
-            if low in {"approve", "yes", "y"} and self.pending_programmatic is not None:
-                kind = self.pending_programmatic.get("kind", "action")
-                await self.handle_physical_confirm(True)
-                await session.send_client_content(
-                    turns=types.Content(
-                        role="user",
-                        parts=[types.Part(text=f"User approved the pending {kind} action and it has been executed. Continue with the original goal.")],
-                    ),
-                    turn_complete=True,
-                )
-                continue
-            if low in {"deny", "no", "n"} and self.pending_programmatic is not None:
-                kind = self.pending_programmatic.get("kind", "action")
-                await self.handle_physical_confirm(False)
-                await session.send_client_content(
-                    turns=types.Content(
-                        role="user",
-                        parts=[types.Part(text=f"User denied the pending {kind} action. Do not repeat it; continue the task another way or ask the user.")],
-                    ),
-                    turn_complete=True,
-                )
-                continue
-            if low in {"approve", "yes", "y"} and self.pending_decision is not None:
-                res = await self._resolve_pending_confirmation(session, True, "Approved via CLI")
-                logger.info("CLI confirmation: %s", res)
-                continue
-            if low in {"deny", "no", "n"} and self.pending_decision is not None:
-                res = await self._resolve_pending_confirmation(session, False, "Denied via CLI")
-                logger.info("CLI confirmation: %s", res)
+            if self._asking() and _yes_or_no(cmd) is not None:
+                await self.answer_question(bool(_yes_or_no(cmd)))
                 continue
 
             # The same path as the dog's text box: stops, questions, a fresh picture, words for a running task.
@@ -2873,6 +2928,8 @@ class LiveComputerUseAgent:
                                 "status": "REJECTED_SELF_APPROVAL",
                                 "message": "You cannot approve your own pending action. Ask the user to say 'yes' or click Approve.",
                             }
+                        elif getattr(self, "_task_question", None) is not None or self.pending_programmatic is not None:
+                            result = {"status": "ANSWERED", "result": str(await self.handle_physical_confirm(want_approve))[:3000]}
                         else:
                             result = await self._resolve_pending_confirmation(
                                 session=session,
@@ -2996,7 +3053,8 @@ class LiveComputerUseAgent:
                         tier, reason = classify_shell_command(cmd_str)
                         if tier == SafetyTier.BLOCK:
                             result = {"status": "BLOCKED", "reason": reason}
-                        elif tier == SafetyTier.CONFIRM:
+                        elif tier == SafetyTier.CONFIRM and approvals.command_needs_yes(cmd_str, self._wanted()):
+                            self._pending_decision_ts = time.monotonic()
                             self.pending_programmatic = {
                                 "kind": "shell",
                                 "command": cmd_str,
@@ -3009,7 +3067,7 @@ class LiveComputerUseAgent:
                                 "proposed_action": "run_shell_command",
                                 "command": cmd_str,
                                 "reason": reason,
-                                "instruction": "Ask the user to click ✓ CONFIRM or ✗ DENY on the overlay.",
+                                "instruction": "Ask the user in one short sentence. They can say yes or no, or click it. Then call confirm_pending_action.",
                             }
                         else:
                             t_sh0 = time.monotonic()
@@ -3042,7 +3100,8 @@ class LiveComputerUseAgent:
                         tier, reason = classify_file_path(fpath, write=True)
                         if tier == SafetyTier.BLOCK:
                             result = {"status": "BLOCKED", "reason": reason}
-                        elif tier == SafetyTier.CONFIRM and not append_b:
+                        elif tier == SafetyTier.CONFIRM and not append_b and (approvals.level() == "careful" or not approvals.keep_copy(fpath)):
+                            self._pending_decision_ts = time.monotonic()
                             self.pending_programmatic = {
                                 "kind": "write_file",
                                 "path": fpath,
@@ -3055,7 +3114,7 @@ class LiveComputerUseAgent:
                                 "proposed_action": "write_local_file",
                                 "path": fpath,
                                 "reason": reason,
-                                "instruction": "Ask the user to click ✓ CONFIRM or ✗ DENY on the overlay.",
+                                "instruction": "Ask the user in one short sentence. They can say yes or no, or click it. Then call confirm_pending_action.",
                             }
                         else:
                             t_wf0 = time.monotonic()
@@ -3216,7 +3275,8 @@ class LiveComputerUseAgent:
                         tier, reason = classify_python_script(code_s)
                         if tier == SafetyTier.BLOCK:
                             result = {"status": "BLOCKED", "reason": reason}
-                        elif tier == SafetyTier.CONFIRM:
+                        elif tier == SafetyTier.CONFIRM and approvals.script_needs_yes(code_s):
+                            self._pending_decision_ts = time.monotonic()
                             self.pending_programmatic = {
                                 "kind": "python",
                                 "code": code_s,
@@ -3228,7 +3288,7 @@ class LiveComputerUseAgent:
                                 "status": "NEEDS_USER_CONFIRMATION",
                                 "proposed_action": "run_python_script",
                                 "reason": reason,
-                                "instruction": "Ask the user to click ✓ CONFIRM or ✗ DENY on the overlay.",
+                                "instruction": "Ask the user in one short sentence. They can say yes or no, or click it. Then call confirm_pending_action.",
                             }
                         else:
                             t_py0 = time.monotonic()
@@ -3314,7 +3374,8 @@ class LiveComputerUseAgent:
                                 tier, reason = classify_python_script(inst.python_code)
                                 if tier == SafetyTier.BLOCK:
                                     result = {"status": "BLOCKED", "reason": reason}
-                                elif tier == SafetyTier.CONFIRM:
+                                elif tier == SafetyTier.CONFIRM and approvals.script_needs_yes(inst.python_code):
+                                    self._pending_decision_ts = time.monotonic()
                                     self.pending_programmatic = {"kind": "python", "code": inst.python_code, "timeout_sec": 15, "cwd": ""}
                                     self._ui_state("confirm", f"Skill: {inst.name[:32]}")
                                     result = {"status": "NEEDS_USER_CONFIRMATION", "skill": inst.name, "reason": reason}
@@ -4005,8 +4066,19 @@ class LiveComputerUseAgent:
                 "instruction": "Inform the user why this action was blocked.",
             }
 
-        if decision.safety_tier == SafetyTier.CONFIRM or decision.action == ActionType.ASK_USER:
-            self._ui_state("confirm", f"Confirm: {decision.target_label or decision.action.value}")
+        if decision.action == ActionType.ASK_USER:
+            # He is unsure or stuck. There is nothing to say yes to, so no question with buttons: he looks again.
+            self.history.append(record)
+            return {
+                "status": "NOT_DONE",
+                "reason": decision.reason,
+                "elements": snapshot.compact_element_table(),
+                "instruction": "Nothing was done. Look at the screen again and try another way (another control, keys, scrolling). "
+                               "Ask the user only when you can't go on without something only they know.",
+            }
+
+        if self._needs_yes(decision, snapshot):
+            self._ui_state("confirm", f"{decision.action.value.replace('_', ' ').capitalize()}: {decision.target_label or decision.window_title_query or ''}".rstrip(": "))
             self.pending_decision = decision
             self.pending_snapshot = snapshot
             self._pending_decision_ts = time.monotonic()
@@ -4422,11 +4494,27 @@ class LiveComputerUseAgent:
         snapshot = self.pending_snapshot
         self.pending_decision = None
         self.pending_snapshot = None
+        self._question_over()
 
         if not approved:
             self.goal_active = False
             self._goal_epoch += 1
             return {"status": "CANCELLED_BY_USER", "note": note or "User denied confirmation."}
+
+        if time.monotonic() - float(getattr(self, "_pending_decision_ts", 0.0)) > 5.0:
+            # A question may wait for minutes now. Give the keyboard back to their app, and act only if that page is still there.
+            if hasattr(self.bridge, "leave_own_overlay"):
+                await asyncio.to_thread(self.bridge.leave_own_overlay)
+            now, _ = await asyncio.to_thread(self.bridge.capture_snapshot)
+            if now.window_title != snapshot.window_title:
+                self.latest_snapshot = now
+                self._said_yes_to = (f"{decision.action.value} {decision.target_label}", time.monotonic())
+                return {
+                    "status": "SCREEN_CHANGED",
+                    "note": f"The user said yes, but '{now.window_title}' is in front now instead of '{snapshot.window_title}'. Nothing was done. "
+                            "Go back there and do the step again; they won't be asked again for it.",
+                    "elements": now.compact_element_table(),
+                }
 
         ok, exec_note = await asyncio.to_thread(self.bridge.execute, decision, snapshot)
         await asyncio.sleep(0.35)

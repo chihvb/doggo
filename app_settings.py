@@ -13,6 +13,7 @@ SETTINGS_FILE = "launcher_settings.json"
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "mode": "drive",          # drive | background | guide | dry_run
+    "ask_before": "serious",  # serious | pay | careful (approvals.py)
     "talk": "open",           # open (always listening) | hold (hold F8) | type (microphone off)
     "microphone": "",         # empty = the one Windows uses
     "speaker": False,         # answer out loud as well
@@ -85,6 +86,8 @@ def agent_env(settings: Dict[str, Any]) -> Dict[str, str]:
         env["MICROPHONE"] = str(settings["microphone"])
     if settings.get("predict_next") is False:
         env["PREDICT_NEXT"] = "false"
+    if settings.get("ask_before", "serious") != "serious":
+        env["ASK_BEFORE"] = str(settings["ask_before"])
     if settings.get("explore_apps") is False:
         env["EXPLORE_APPS"] = "false"
     return env

@@ -11,7 +11,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import customtkinter as ctk
 
@@ -39,6 +39,7 @@ STATUS = {
 }
 IDEAS = ("What can you do?", "Open Notepad and write a shopping list", "Go sit in the corner")
 MODES = {"drive": "Do it for me", "guide": "Show me how, I click", "background": "Work in the background where possible", "dry_run": "Only pretend, for testing"}
+ASK = {"serious": "Serious things (paying, deleting, passwords)", "pay": "Only paying and deleting for good", "careful": "Everything that could matter"}
 SPEEDS = {"slow": "Slow, easy to follow", "normal": "Normal", "fast": "Fast"}
 THEMES = {"system": "Like Windows", "light": "Light", "dark": "Dark"}
 KEYS = (
@@ -65,6 +66,8 @@ class DoggoApp:
         self._results: "queue.Queue[Callable[[], None]]" = queue.Queue()
         self._bubbles: List[Dict[str, Any]] = []
         self._ask_card: Optional[ctk.CTkFrame] = None
+        self._question: Optional[Tuple[str, str]] = None  # what he waits for; stays until it is answered
+        self._came_back = False
         self._status_note, self._closed = "", False
         ctk.set_appearance_mode(self.settings["theme"])
         look.forget_pictures()  # they belong to the window that made them
@@ -172,12 +175,16 @@ class DoggoApp:
     def answer(self, yes: bool) -> None:
         if _he_did_it():  # only a person may approve what he wants to do
             return
+        away = self._came_back
         self._clear_ask()
         self.agent.say("yes" if yes else "no")
         self._bubble("you", "Yes" if yes else "No")
+        self._set_state("acting" if yes else "idle")
+        if away:  # the window only came up for the question
+            self._step_aside()
 
     def _step_aside(self) -> None:
-        if self.settings["step_aside"] and self.root.state() == "normal":
+        if self.settings["step_aside"] and self._question is None and self.root.state() == "normal":
             self.root.iconify()
 
     def _come_back(self) -> None:
@@ -219,11 +226,20 @@ class DoggoApp:
                 if sent or time.monotonic() - self.woken_at < 60:
                     self._step_aside()
         elif event == "state":
-            self._clear_ask()
+            if self._question is not None:
+                return  # his question stays, whatever else he reports: moving the mouse towards it used to remove it
             state = str(data.get("state") or "idle")
             self._set_state(state if state in STATUS else "acting", words if state == "acting" else "")
+        elif event == "answered":
+            if self._question is not None:
+                away = self._came_back
+                self._clear_ask()
+                self._set_state("idle" if self.settings["talk"] == "type" else "listening")
+                if away:
+                    self._step_aside()
         elif event == "paused":
-            self._set_state("paused" if data.get("on") else "idle" if self.settings["talk"] == "type" else "listening")
+            if self._question is None:
+                self._set_state("paused" if data.get("on") else "idle" if self.settings["talk"] == "type" else "listening")
         elif event == "heard" and words:
             self._bubble("you", words)
         elif event == "said" and words:
@@ -263,7 +279,7 @@ class DoggoApp:
 
     # --- home ---
     def show_home(self) -> None:
-        page = ctk.CTkFrame(self.root, fg_color="transparent")
+        self.home = page = ctk.CTkFrame(self.root, fg_color="transparent")
         page.columnconfigure(0, weight=1)
         page.rowconfigure(2, weight=1)
 
@@ -285,7 +301,7 @@ class DoggoApp:
         self.talk.grid(row=2, column=0, sticky="nsew", padx=(16, 4))
 
         row = ctk.CTkFrame(page, fg_color="transparent")
-        row.grid(row=3, column=0, sticky="ew", padx=16, pady=(8, 4))
+        row.grid(row=4, column=0, sticky="ew", padx=16, pady=(8, 4))
         row.columnconfigure(0, weight=1)
         self.entry = look.field(row, "Tell Doggo what to do")
         self.entry.configure(height=44)
@@ -294,7 +310,7 @@ class DoggoApp:
         look.button(row, "Send", self._send, "main", width=78, height=44).grid(row=0, column=1, padx=(8, 0))
 
         foot = ctk.CTkFrame(page, fg_color="transparent")
-        foot.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 10))
+        foot.grid(row=5, column=0, sticky="ew", padx=12, pady=(0, 10))
         foot.columnconfigure(2, weight=1)
         look.button(foot, "Settings", self.show_settings, "quiet", width=82).grid(row=0, column=0)
         look.button(foot, "Help", self.show_help, "quiet", width=60).grid(row=0, column=1)
@@ -308,6 +324,7 @@ class DoggoApp:
             self._ideas()
         self._set_state(self.state, self._status_note)
         self._draw_note()
+        self._draw_ask()
 
     def _at_home(self) -> bool:
         return hasattr(self, "talk") and bool(self.talk.winfo_exists())
@@ -400,11 +417,24 @@ class DoggoApp:
 
     def _ask(self, words: str, detail: str) -> None:
         self._clear_ask()
-        self._set_state("ask")
+        self._question = (words, detail)
+        self._came_back = self.root.state() == "iconic"
         self._come_back()
-        if not self._at_home():
+        self.root.attributes("-topmost", True)  # in front, without taking the keyboard, until it is answered
+        if self._at_home():
+            self._draw_ask()
+        else:
             self.show_home()
-        self._ask_card = box = ctk.CTkFrame(self.talk, fg_color=FUR, corner_radius=12)
+
+    def _draw_ask(self) -> None:
+        """Right above the text box, not in the conversation: there, his next words pushed it out of sight."""
+        if self._question is None:
+            return
+        words, detail = self._question
+        self._set_state("ask")
+        if self._ask_card is not None and self._ask_card.winfo_exists():
+            self._ask_card.destroy()
+        self._ask_card = box = ctk.CTkFrame(self.home, fg_color=FUR, corner_radius=12)
         look.text(box, "May I do this?", 14, True, FUR_INK).pack(anchor="w", padx=14, pady=(10, 0))
         look.text(box, _in_plain_words(words) if detail else words, 13, color=FUR_INK, wrap=370).pack(anchor="w", padx=14, pady=(2, 0))
         if detail and detail not in words:
@@ -417,10 +447,12 @@ class DoggoApp:
         row.pack(anchor="w", padx=14, pady=12)
         look.button(row, "Yes, do it", lambda: self.answer(True), "main", height=36, width=110).pack(side="left")
         look.button(row, "No", lambda: self.answer(False), width=80, height=36, border_color=FUR_INK, text_color=FUR_INK).pack(side="left", padx=8)
-        box.grid(row=self.talk.grid_size()[1], column=0, sticky="ew", pady=6, padx=(0, 6))
-        self._to_end()
+        box.grid(row=3, column=0, sticky="ew", pady=(8, 0), padx=16)
 
     def _clear_ask(self) -> None:
+        if self._question is not None:
+            self._question, self._came_back = None, False
+            self.root.attributes("-topmost", False)
         if self._ask_card is not None:
             if self._ask_card.winfo_exists():
                 self._ask_card.destroy()
@@ -479,7 +511,7 @@ class DoggoApp:
         only.bind("<KeyRelease>", lambda _e: self.change("private_app", only.get().strip()))
 
         work = self._section(body, "How he works")
-        for words, name, options in (("When you ask for something", "mode", MODES), ("Mouse", "mouse_speed", SPEEDS)):
+        for words, name, options in (("When you ask for something", "mode", MODES), ("Ask me first about", "ask_before", ASK), ("Mouse", "mouse_speed", SPEEDS)):
             look.text(work, words, 13, True).pack(anchor="w", pady=(8, 4))
             look.choice(work, options, self.settings[name], lambda v, n=name: self.change(n, v)).pack(fill="x")
         for words, name in (("Think ahead about what you may ask next", "predict_next"), ("Look through the menus of an app that is new to him", "explore_apps"),

@@ -18,7 +18,7 @@ He runs on Google's Gemini with **your own key**. There is no Doggo account and 
 
 You need Windows 10 or 11 (64-bit), an internet connection and a [Gemini key](https://aistudio.google.com/apikey).
 
-1. Download `Doggo-Setup-0.1.0.exe` from the Releases page and start it. The installer isn't signed yet, so Windows may show a blue warning: choose **More info**, then **Run anyway**, if you trust this project.
+1. Download the newest `Doggo-Setup` file from the Releases page and start it. The installer isn't signed yet, so Windows may show a blue warning: choose **More info**, then **Run anyway**, if you trust this project.
 2. Doggo asks for your key, tests it, and asks how you want to talk to him.
 3. Press **Wake Doggo**.
 
@@ -36,7 +36,7 @@ Google's free plan has daily limits. You can enter up to 10 keys; he goes on wit
 | Teach him a task by showing it | **F9** to begin and to end, **F10** to repeat it |
 | Close him | **Ctrl+Alt+Esc** |
 
-He asks before he deletes, pays, sends, submits or overwrites something, and before he runs a command that changes something. He always refuses destructive system commands. This check goes by names, windows and keys, so an unlabelled button can get past it.
+He just does what you ask. He stops for a yes only before serious things: paying, deleting for good, passwords, commands that reach the network or change Windows, and deleting or sending something you didn't ask for. In Settings you can have him ask more or less. When he replaces a file, the old one is kept in `logs/replaced_files`. He always refuses destructive system commands. This check goes by names, windows and keys, so an unlabelled button can get past it.
 
 ## What leaves your PC
 
@@ -44,7 +44,7 @@ He asks before he deletes, pays, sends, submits or overwrites something, and bef
 - On Google's free plan, [Google may use this to improve its products, and people may read it](https://ai.google.dev/gemini-api/terms). Don't show him anything confidential.
 - You can hide windows from him by words in their title, or let him see only one app (Settings, Privacy).
 - Your keys are encrypted for your Windows account and are only sent to Google.
-- His memory and logs stay in `%LOCALAPPDATA%\Doggo`. The logs contain pictures of your screen and are deleted after 14 days. The uninstaller asks whether to delete them.
+- His memory and logs stay in `%LOCALAPPDATA%\Doggo`. The logs contain pictures of your screen and are deleted after 14 days, the kept files too. The uninstaller asks whether to delete them.
 
 ## How well does he work?
 

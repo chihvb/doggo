@@ -122,6 +122,7 @@ class DriverGateTests(unittest.TestCase):
             for act in (EscalatedAction(action="run_python", text=code),
                         EscalatedAction(action="write_file", file_path=str(target), text="changed")):
                 drv, _ = make_driver()
+                drv.bridge.ask_level = "careful"
                 self.assertFalse(drv._to_decision_and_exec(act, snap())[0])
                 self.assertEqual(target.read_text(encoding="utf-8"), "original")
                 drv, _ = make_driver(confirm_action=lambda *_: True)

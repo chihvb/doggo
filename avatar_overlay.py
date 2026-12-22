@@ -178,6 +178,10 @@ class FloatingAvatarOverlay:
     def hide_bubble(self) -> None:
         self._post("hide_bubble")
 
+    def question_over(self) -> None:
+        """His question was answered or taken back. Until then it stays above him, whatever else he says or does."""
+        self._post("question_over")
+
     def set_recording(self, is_recording: bool, event_count: int = 0) -> None:
         app_link.tell("recording", on=bool(is_recording), count=int(event_count or 0))
         self._post("recording", (is_recording, event_count))
@@ -429,9 +433,9 @@ class _DogWindow:
         if self.confirm:
             font, mid = ("Segoe UI", 8, "bold"), (x1 + x2) // 2
             self._round(x1 + 16, y2 - 36, mid - 5, y2 - 10, 9, fill="#15803D", outline="#14532D", width=1.4, tags=("bubble", "b_yes"))
-            c.create_text((x1 + 16 + mid - 5) // 2, y2 - 23, text="✓ CONFIRM", fill="#FFFFFF", font=font, tags=("bubble", "b_yes"))
+            c.create_text((x1 + 16 + mid - 5) // 2, y2 - 23, text="✓ YES", fill="#FFFFFF", font=font, tags=("bubble", "b_yes"))
             self._round(mid + 5, y2 - 36, x2 - 16, y2 - 10, 9, fill="#B91C1C", outline="#7F1D1D", width=1.4, tags=("bubble", "b_no"))
-            c.create_text((mid + 5 + x2 - 16) // 2, y2 - 23, text="✗ DENY", fill="#FFFFFF", font=font, tags=("bubble", "b_no"))
+            c.create_text((mid + 5 + x2 - 16) // 2, y2 - 23, text="✗ NO", fill="#FFFFFF", font=font, tags=("bubble", "b_no"))
         else:
             if self.sub:
                 c.create_text(x1 + 16, y2 - 24, anchor="nw", text=self.sub[:44], fill="#4B5563", font=("Segoe UI", 8), tags="bubble")
@@ -543,12 +547,15 @@ class _DogWindow:
             mode, text = payload
             body.set_mode(mode or "idle")
             if body.mode == "confirm":
-                self._say(text or "Confirm this action?", confirm=True)
+                self._say(text or "May I do this?", confirm=True)
+            elif self.confirm:
+                pass  # his question waits for the answer
             elif body.mode == "speaking" and text:
                 self._say(text)
             elif body.mode == "done" and text:
                 self._say(text, sub="Done.", ttl=5.5)
-            elif self.confirm:
+        elif kind == "question_over":
+            if self.confirm:
                 self._hush()
         elif kind == "plan_status":
             if self.bubble and not self.confirm and payload:
@@ -558,7 +565,8 @@ class _DogWindow:
             text, append, ttl = payload
             self.reply = (self.reply + text).strip() if append else text.strip()
             body.heard_himself()
-            self._say(self.reply, ttl=ttl)
+            if not self.confirm:
+                self._say(self.reply, ttl=ttl)
         elif kind == "recording":
             if payload[0]:
                 body.set_mode("recording")

@@ -584,6 +584,7 @@ class DesktopMCPServer:
                     openrouter_vision_model=cfg.openrouter_vision_model,
                     confirm_action=ask_user_dialog,
                 )
+                drv.bridge.ask_level = "careful"  # the request comes from another program, not from the person
                 try:
                     with RunControl(self.bridge) as ctl:
                         res = drv.run_goal(goal, stop_check=ctl.should_stop, pause_check=ctl.should_pause)
