@@ -217,10 +217,10 @@ class TestGeneralAgentV21(unittest.TestCase):
             self.assertTrue(ok_do)
             self.assertIn("Book", do_note)
 
-        # 5. Agent-S evidence-first critic schema + windows_mcp preset in mcp_servers.json
+        # 5. Agent-S evidence-first critic schema + windows_mcp preset in mcp_servers.example.json
         r = StallReflection(observed_evidence="Button grayed out", diagnosis="Wrong tab", forbidden_repeat="click Save", next_strategy="Switch tab", switch_channel="uia_pattern")
         self.assertEqual(r.switch_channel, "uia_pattern")
-        mcp_cfg = json.loads(Path("mcp_servers.json").read_text(encoding="utf-8"))
+        mcp_cfg = json.loads(Path(__file__).resolve().parents[1].joinpath("mcp_servers.example.json").read_text(encoding="utf-8"))
         self.assertIn("windows_mcp", mcp_cfg["mcpServers"])
         self.assertIn("playwright", mcp_cfg["mcpServers"])
 
