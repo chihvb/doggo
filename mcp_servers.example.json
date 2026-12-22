@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "playwright": {"enabled": false, "command": "npx", "args": ["-y", "@playwright/mcp@latest"]},
+    "chrome_devtools": {"enabled": false, "command": "npx", "args": ["-y", "chrome-devtools-mcp@latest"]},
+    "windows_mcp": {"enabled": false, "command": "uvx", "args": ["windows-mcp"]}
+  }
+}

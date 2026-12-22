@@ -1,0 +1,26 @@
+# Private: never commit these
+.env
+.env.*
+!.env.example
+keys.dat
+launcher_settings.json
+mcp_servers.json
+/memory/
+/logs/
+/backups/
+/bench_run/
+/overnight_pictures/
+/models/
+*.db
+*.sqlite
+
+# Made by tools
+__pycache__/
+*.pyc
+.pytest_cache/
+/build/
+/dist/
+/release/
+/.claude/
+*.zip
+*.tmp
